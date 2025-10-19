@@ -1,0 +1,21 @@
+version: '3.8'
+
+services:
+  backend:
+    build: ./backend
+    ports:
+      - "3001:3001"
+    environment:
+      PORT: 3001
+      NODE_ENV: production
+      FAILURE_THRESHOLD: 5
+      SUCCESS_THRESHOLD: 2
+      TIMEOUT_MS: 5000
+      RESET_TIMEOUT_MS: 60000
+
+  frontend:
+    image: nginx:alpine
+    ports:
+      - "3000:80"
+    volumes:
+      - ./frontend/index.html:/usr/share/nginx/html/index.html:ro

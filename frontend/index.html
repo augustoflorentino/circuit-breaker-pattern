@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Circuit Breaker Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .state-closed { background-color: #10b981; }
+        .state-open { background-color: #ef4444; }
+        .state-half-open { background-color: #f59e0b; }
+
+        .pulse {
+            animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: .5; }
+        }
+
+        .event-success { border-left: 4px solid #10b981; }
+        .event-failure { border-left: 4px solid #ef4444; }
+        .event-rejected { border-left: 4px solid #f59e0b; }
+        .event-stateChange { border-left: 4px solid #3b82f6; }
+    </style>
+</head>
+<body class="bg-gray-900 text-white">
+    <div id="root"></div>
+
+    <script type="module">
+        const API_URL = 'http://localhost:3001';
+        const WS_URL = 'ws://localhost:3001/ws';
+
+        let ws = null;
+        let services = {};
+        let events = [];
+
+        function connectWebSocket() {
+            ws = new WebSocket(WS_URL);
+
+            ws.onopen = () => {
+                console.log('WebSocket connected');
+                updateConnectionStatus(true);
+            };
+
+            ws.onmessage = (event) => {
+                const data = JSON.parse(event.data);
+                handleWebSocketMessage(data);
+            };
+
+            ws.onerror = (error) => {
+                console.error('WebSocket error:', error);
+                updateConnectionStatus(false);
+            };
+
+            ws.onclose = () => {
+                console.log('WebSocket disconnected');
+                updateConnectionStatus(false);
+                setTimeout(connectWebSocket, 3000);
+            };
+        }
+
+        function handleWebSocketMessage(data) {
+            switch (data.type) {
+                case 'initial':
+                    services = data.metrics;
+                    events = data.events || [];
+                    render();
+                    break;
+
+                case 'event':
+                    services = data.metrics;
+                    events.unshift(data.event);
+                    if (events.length > 50) events.pop();
+                    render();
+                    break;
+
+                case 'heartbeat':
+                    services = data.metrics;
+                    render();
+                    break;
+            }
+        }
+
+        function updateConnectionStatus(connected) {
+            const statusEl = document.getElementById('ws-status');
+            if (statusEl) {
+                statusEl.className = connected
+                    ? 'flex items-center gap-2 text-green-500'
+                    : 'flex items-center gap-2 text-red-500';
+                statusEl.innerHTML = `
+                    <div class="w-2 h-2 rounded-full ${connected ? 'bg-green-500 pulse' : 'bg-red-500'}"></div>
+                    <span>${connected ? 'Connected' : 'Disconnected'}</span>
+                `;
+            }
+        }
+
+        async function callService(serviceName) {
+            try {
+                await fetch(`${API_URL}/api/call/${serviceName}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ endpoint: '/data' })
+                });
+            } catch (error) {
+                console.error('Call failed:', error);
+            }
+        }
+
+        async function resetBreaker(serviceName) {
+            try {
+                await fetch(`${API_URL}/api/reset/${serviceName}`, {
+                    method: 'POST'
+                });
+            } catch (error) {
+                console.error('Reset failed:', error);
+            }
+        }
+
+        async function updateConfig(serviceName, failureRate) {
+            try {
+                await fetch(`${API_URL}/api/config/${serviceName}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ failureRate })
+                });
+            } catch (error) {
+                console.error('Config update failed:', error);
+            }
+        }
+
+        function getStateColor(state) {
+            switch (state) {
+                case 'CLOSED': return 'bg-green-500';
+                case 'OPEN': return 'bg-red-500';
+                case 'HALF_OPEN': return 'bg-yellow-500';
+                default: return 'bg-gray-500';
+            }
+        }
+
+        function formatTimestamp(timestamp) {
+            return new Date(timestamp).toLocaleTimeString();
+        }
+
+        function render() {
+            const root = document.getElementById('root');
+
+            root.innerHTML = `
+                <div class="container mx-auto px-4 py-8">
+                    <div class="flex justify-between items-center mb-8">
+                        <h1 class="text-4xl font-bold">Circuit Breaker Dashboard</h1>
+                        <div id="ws-status" class="flex items-center gap-2 text-gray-500">
+                            <div class="w-2 h-2 rounded-full bg-gray-500"></div>
+                            <span>Connecting...</span>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+                        ${Object.entries(services).map(([name, metrics]) => `
+                            <div class="bg-gray-800 rounded-lg p-6 shadow-lg">
+                                <div class="flex justify-between items-start mb-4">
+                                    <h3 class="text-xl font-semibold">${name}</h3>
+                                    <div class="${getStateColor(metrics.state)} px-3 py-1 rounded-full text-xs font-bold">
+                                        ${metrics.state}
+                                    </div>
+                                </div>
+
+                                <div class="space-y-2 mb-4">
+                                    <div class="flex justify-between text-sm">
+                                        <span class="text-gray-400">Total Requests</span>
+                                        <span class="font-semibold">${metrics.totalRequests}</span>
+                                    </div>
+                                    <div class="flex justify-between text-sm">
+                                        <span class="text-gray-400">Success</span>
+                                        <span class="font-semibold text-green-500">${metrics.successCount}</span>
+                                    </div>
+                                    <div class="flex justify-between text-sm">
+                                        <span class="text-gray-400">Failures</span>
+                                        <span class="font-semibold text-red-500">${metrics.failureCount}</span>
+                                    </div>
+                                    <div class="flex justify-between text-sm">
+                                        <span class="text-gray-400">Consecutive</span>
+                                        <span class="font-semibold">
+                                            ${metrics.state === 'CLOSED' ? metrics.consecutiveFailures : metrics.consecutiveSuccesses}
+                                        </span>
+                                    </div>
+                                </div>
+
+                                <div class="flex gap-2">
+                                    <button
+                                        onclick="callService('${name}')"
+                                        class="flex-1 bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded text-sm font-semibold transition"
+                                    >
+                                        Call
+                                    </button>
+                                    <button
+                                        onclick="resetBreaker('${name}')"
+                                        class="flex-1 bg-gray-600 hover:bg-gray-700 px-4 py-2 rounded text-sm font-semibold transition"
+                                    >
+                                        Reset
+                                    </button>
+                                </div>
+                            </div>
+                        `).join('')}
+                    </div>
+
+                    <div class="bg-gray-800 rounded-lg p-6 shadow-lg">
+                        <h2 class="text-2xl font-bold mb-4">Recent Events</h2>
+                        <div class="space-y-2 max-h-96 overflow-y-auto">
+                            ${events.slice(0, 20).map(event => `
+                                <div class="event-${event.type} bg-gray-700 p-3 rounded">
+                                    <div class="flex justify-between items-start">
+                                        <div>
+                                            <span class="font-semibold">${event.breakerName}</span>
+                                            <span class="text-gray-400 mx-2">•</span>
+                                            <span class="text-sm">${event.type}</span>
+                                        </div>
+                                        <span class="text-xs text-gray-400">${formatTimestamp(event.timestamp)}</span>
+                                    </div>
+                                    ${event.details ? `
+                                        <div class="text-xs text-gray-400 mt-1">
+                                            ${JSON.stringify(event.details)}
+                                        </div>
+                                    ` : ''}
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                </div>
+            `;
+
+            window.callService = callService;
+            window.resetBreaker = resetBreaker;
+            window.updateConfig = updateConfig;
+
+            updateConnectionStatus(ws && ws.readyState === WebSocket.OPEN);
+        }
+
+        connectWebSocket();
+        render();
+    </script>
+</body>
+</html>
